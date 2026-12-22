@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Nearby Helper</title>
+    <link rel="icon" href="data:," />
+  </head>
+  <body>
+    <header>
+      <div class="brand">
+        <strong>Nearby Helper</strong>
+        <button type="button" id="open-help" class="link-btn">What can this do?</button>
+      </div>
+
+      <form id="find-form">
+        <label class="field">
+          <span class="field-label">Where is the person (or place) to search from?</span>
+          <input
+            id="input"
+            type="text"
+            placeholder="e.g. 12.9716,77.5946 or a Google Maps link or Indiranagar, Bengaluru"
+            autocomplete="off"
+          />
+        </label>
+
+        <label class="field">
+          <span class="field-label">Where are you now? <span class="optional">(optional, for a walking route)</span></span>
+          <input
+            id="helper"
+            type="text"
+            placeholder="Your coordinates, a Maps link, or an address"
+            autocomplete="off"
+          />
+        </label>
+
+        <div class="row">
+          <div class="modes" role="radiogroup" aria-label="What to look for">
+            <label><input type="radio" name="mode" value="lost" checked /> Help nearby</label>
+            <label><input type="radio" name="mode" value="food" /> Food and cafes</label>
+          </div>
+          <label class="check"><input type="checkbox" id="open-now" /> Open now only</label>
+        </div>
+
+        <div class="row actions">
+          <button type="button" id="use-my-location" class="secondary">Use my location</button>
+          <button type="button" id="clear-btn" class="secondary">Clear</button>
+          <button type="submit" id="find-btn" class="primary">Find</button>
+        </div>
+      </form>
+
+      <p id="status" role="status" aria-live="polite"></p>
+      <p class="disclaimer">
+        Information only. Times and places come from map data and may be out of date.
+        This app does not contact or dispatch anyone. In an emergency, call your local emergency number.
+      </p>
+    </header>
+
+    <main>
+      <div id="map"></div>
+      <aside id="results" aria-live="polite"></aside>
+    </main>
+
+    <dialog id="help">
+      <div class="help-body">
+        <div class="help-head">
+          <h2>What Nearby Helper can do</h2>
+          <button type="button" id="close-help" class="link-btn" aria-label="Close">Close</button>
+        </div>
+
+        <p>
+          It helps you find things <strong>around a known point</strong>, such as the last place
+          someone was seen. It then shows how far they are on foot, and how to get there.
+        </p>
+
+        <h3>Help nearby</h3>
+        <ul>
+          <li>Railway, metro and bus stations, with the next departures</li>
+          <li>Temples and police stations</li>
+          <li>Walking routes, travel time by walking and by car, and transit journeys</li>
+          <li>Where the walkable areas are, and any gaps with nothing nearby</li>
+        </ul>
+
+        <h3>Food and cafes</h3>
+        <ul>
+          <li>Restaurants, cafes, fast food, sweets and bakeries, bars and pubs</li>
+          <li>Walk times, sorted nearest first, with the "open now" filter</li>
+        </ul>
+
+        <h3>How to use it</h3>
+        <ol>
+          <li>Enter the point to search from: coordinates (<code>12.9716,77.5946</code>), a Google Maps link, or an address.</li>
+          <li>Optional: enter your own location, or press <em>Use my location</em>. This lets you see a walking route from you.</li>
+          <li>Choose a category and press <em>Find</em>. Click any place to see its walking route.</li>
+        </ol>
+
+        <h3>What it does not do</h3>
+        <ul>
+          <li>It does not contact, alert, track or send anyone to a location.</li>
+          <li>It does not know live crowds, live traffic or whether a place is open right now, unless the map data says so.</li>
+          <li>It does not replace the police or emergency services. In an emergency, call your local emergency number.</li>
+        </ul>
+
+        <p class="help-foot">Tip: a location name works best with the city added, e.g. "Chin Lung, Bengaluru".</p>
+        <button type="button" id="help-done" class="primary">Got it</button>
+      </div>
+    </dialog>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
