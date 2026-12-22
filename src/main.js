@@ -1,9 +1,11 @@
 import { MapplsMap } from '@mapplsworld/maps-gl';
 import '@mapplsworld/maps-gl/style.css';
 import './style.css';
+import { localPost } from './localApi.js';
 
 const apiKey = import.meta.env.VITE_MAPPLS_KEY;
 const apiBase = import.meta.env.VITE_MAPPLS_API || 'https://api.mappls.world';
+const staticApi = import.meta.env.VITE_STATIC_API === 'true';
 
 const form = document.getElementById('find-form');
 const inputEl = document.getElementById('input');
@@ -39,8 +41,16 @@ let runId = 0;
 let current = null; // last analysis result
 let sortBy = 'walk';
 let animToken = 0; // bumped to cancel a running route animation
+let camToken = 0; // bumped to cancel a running walk-through
+let lastRoute = []; // points of the route currently drawn, for the walk-through
+let boardTimer = null; // live departures refresh
+let watchId = null; // live location follow
+let followCalc = null; // last helper-route recalculation: { at, loc }
 // The user's own position, once read. Used to bias place-name searches toward their city.
 let userLoc = null;
+let sim = null; // active or finished demo walk
+let simToken = 0; // bumped to cancel an async demo start or its animation
+let liveReq = 0; // latest onLiveFix request; older responses are ignored
 
 // ---------- Help dialog ----------
 const HELP_SEEN_KEY = 'nearbyHelper.helpSeen';
@@ -60,6 +70,7 @@ helpEl.addEventListener('click', (e) => {
 
 // ---------- Helpers ----------
 async function post(path, body) {
+  if (staticApi) return localPost(path, body);
   const res = await fetch(path, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -134,112 +145,10 @@ function renderHelper(data) {
   }
   const car = h.carSummary ? ` · car ${fmtTime(h.carSummary.durationS)}` : '';
   return `
-    <div class="helper-card">
+    <div class="helper-card" id="helper-card">
       <strong>Helper to last known point</strong><br/>
-      walk ${fmtTime(h.walk.durationS)} · ${fmtDistance(h.walk.distanceM)}${car}
+      <span id="helper-card-text">walk ${fmtTime(h.walk.durationS)} · ${fmtDistance(h.walk.distanceM)}${car}</span>
     </div>`;
-}
-
-// ---------- Recommendations ----------
-// Plain-language advice built from the results. Each item may link to a place's route.
-function buildRecommendations(data) {
-  const recs = [];
-  const places = data.places;
-  const walkSorted = (key) => places.filter((p) => p.groupKey === key && p.walkS != null).sort((a, b) => a.walkS - b.walkS);
-  const priority = (k) => (k === 'civic.police' ? 0 : k.startsWith('transit') ? 1 : 2);
-
-  // Nearest place in each category: police first, then transit, then the rest.
-  const cats = [...data.stats].sort((a, b) => priority(a.key) - priority(b.key));
-  for (const s of cats) {
-    const nearest = walkSorted(s.key)[0];
-    if (!nearest) continue;
-    const slow = nearest.walkS > 900;
-    recs.push({
-      tone: slow ? 'warn' : 'good',
-      title: `Closest ${s.title.toLowerCase()}: ${nearest.name}`,
-      text: `${fmtTime(nearest.walkS)} on foot${nearest.carS != null ? `, ${fmtTime(nearest.carS)} by car` : ''}.${slow ? ' Over 15 minutes on foot; a car or taxi may be quicker.' : ''}`,
-      placeId: nearest.id,
-    });
-  }
-
-  for (const s of data.stats) {
-    if (!s.gap) continue;
-    recs.push({
-      tone: 'warn',
-      title: `No ${s.title.toLowerCase()} within a 15 min walk`,
-      text: s.gap === 'none_in_radius' ? 'Nothing in the search area. Try a wider search or a car.' : 'Plan a car, taxi or transit trip for this.',
-    });
-  }
-
-  for (const j of data.transit?.journeys || []) {
-    if (!j.itinerary) continue;
-    const it = j.itinerary;
-    if (it.label === 'walk_faster') {
-      recs.push({ tone: 'good', title: `Walk to ${j.target.name}`, text: 'Walking is faster than public transport from here.', placeId: j.target.id });
-    } else {
-      recs.push({
-        tone: 'info',
-        title: `Transit to ${j.target.name}: ${fmtTime(it.durationS)}`,
-        text: `Depart ${it.departAt || '-'}, ${it.changes} change${it.changes === 1 ? '' : 's'}.`,
-        placeId: j.target.id,
-      });
-    }
-  }
-
-  const board = (data.transit?.boards || []).find((b) => b.departures.length);
-  if (board) {
-    const d = board.departures[0];
-    recs.push({
-      tone: 'info',
-      title: `Next from ${board.stop.name}: ${d.line || 'service'}${d.inMin != null ? ` in ${d.inMin} min` : ''}`,
-      text: `${d.headsign ? `To ${d.headsign}. ` : ''}${d.live ? 'Live time.' : d.estimated ? 'Estimated time.' : 'Scheduled time.'}`,
-    });
-  }
-
-  const h = data.helperRoute;
-  if (h?.walk) {
-    if (h.walk.durationS > 1800) {
-      recs.push({
-        tone: 'warn',
-        title: 'Helper is far away on foot',
-        text: `${fmtTime(h.walk.durationS)} walk${h.carSummary ? `, ${fmtTime(h.carSummary.durationS)} by car` : ''}. Consider a car or taxi.`,
-      });
-    } else {
-      recs.push({ tone: 'good', title: 'Helper can walk there', text: `About ${fmtTime(h.walk.durationS)} on foot.` });
-    }
-  }
-
-  if (data.mode === 'food') {
-    const within10 = places.filter((p) => p.walkS != null && p.walkS <= 600).length;
-    if (!places.length) {
-      recs.push({ tone: 'warn', title: 'Nothing found nearby', text: openNowEl.checked ? 'Try turning off "Open now only", or a larger area.' : 'Try a different point.' });
-    } else if (within10 === 0) {
-      recs.push({ tone: 'warn', title: 'Nothing within a 10 min walk', text: 'Options are further away. Consider a car or taxi.' });
-    } else {
-      recs.push({ tone: 'good', title: `${within10} option${within10 === 1 ? '' : 's'} within a 10 min walk`, text: 'Sorted by walk time in the list below.' });
-    }
-  }
-
-  return recs.slice(0, 7);
-}
-
-function renderRecommendations(data) {
-  const recs = buildRecommendations(data);
-  if (!recs.length) return '';
-  return `
-    <section class="recs">
-      <h3>Recommendations</h3>
-      ${recs
-        .map(
-          (r) => `
-        <div class="rec ${r.tone}">
-          <div class="rec-title">${esc(r.title)}</div>
-          <div class="rec-text">${esc(r.text)}</div>
-          ${r.placeId ? `<button type="button" class="link-btn" data-route="${esc(r.placeId)}">Show route</button>` : ''}
-        </div>`,
-        )
-        .join('')}
-    </section>`;
 }
 
 // ---------- Charts ----------
@@ -393,28 +302,30 @@ function renderJourneys(journeys) {
       .join('')}`;
 }
 
+function depsHtml(departures) {
+  if (!departures || !departures.length) return '<div class="muted">No departures listed right now.</div>';
+  return departures
+    .map((d) => {
+      const tag = d.live ? 'live' : d.estimated ? 'estimated' : d.status || 'scheduled';
+      const when = d.inMin != null ? `in ${d.inMin} min` : d.departsAt ? esc(d.departsAt) : '';
+      return `<div class="dep"><span class="dep-line">${esc(d.line || '')}</span> ${esc(d.headsign || '')} <span class="dep-when">${when}</span> <span class="tag ${tag}">${esc(tag)}</span></div>`;
+    })
+    .join('');
+}
+
 function renderBoards(boards) {
   if (!boards.length) return '';
   return `
-    <h4>Next departures at nearby stops</h4>
+    <h4>Next departures at nearby stops <span id="boards-updated" class="muted"></span></h4>
     ${boards
       .map((b) => {
         const s = b.stop;
         const lines = (s.lines || []).map((l) => esc(l.name)).join(', ');
-        const deps = b.departures.length
-          ? b.departures
-              .map((d) => {
-                const tag = d.live ? 'live' : d.estimated ? 'estimated' : d.status || 'scheduled';
-                const when = d.inMin != null ? `in ${d.inMin} min` : d.departsAt ? esc(d.departsAt) : '';
-                return `<div class="dep"><span class="dep-line">${esc(d.line || '')}</span> ${esc(d.headsign || '')} <span class="dep-when">${when}</span> <span class="tag ${tag}">${esc(tag)}</span></div>`;
-              })
-              .join('')
-          : '<div class="muted">No departures listed right now.</div>';
         return `
-          <div class="stop">
+          <div class="stop" data-stop="${esc(s.id)}">
             <div><strong>${esc(s.name)}</strong> <span class="muted">${fmtDistance(s.distanceM)}</span></div>
             <div class="meta">${lines}</div>
-            ${deps}
+            <div class="dep-list">${depsHtml(b.departures)}</div>
           </div>`;
       })
       .join('')}`;
@@ -553,16 +464,6 @@ function transitCsv(data) {
   return toCsv(headers, rows);
 }
 
-function exportBar(data) {
-  const hasTransit = (data.transit?.boards?.length || data.transit?.journeys?.length) > 0;
-  return `
-    <div class="export">
-      <span class="muted">Export</span>
-      <button type="button" class="link-btn" data-export="places" ${data.places.length ? '' : 'disabled'}>Places (CSV)</button>
-      <button type="button" class="link-btn" data-export="transit" ${hasTransit ? '' : 'disabled'}>Transit (CSV)</button>
-    </div>`;
-}
-
 // ---------- Route rendering and animation ----------
 // Draw each segment in turn, growing it point by point, with a dot moving along the front.
 function animateSegments(segments, { segmentMs = 900 } = {}) {
@@ -571,6 +472,7 @@ function animateSegments(segments, { segmentMs = 900 } = {}) {
   map.clearMarkers('walk-head');
   const all = segments.flatMap((s) => s.points);
   if (all.length < 2) return;
+  lastRoute = all;
   map.fitBounds(all, { padding: 80 });
   map.addMarker({ id: 'walk-head', kind: 'dot', location: all[0], colour: segments[0].colour, title: 'Route' });
 
@@ -616,7 +518,9 @@ function highlightCard(placeId) {
 }
 
 function clearRoute() {
+  if (sim) stopSimulation({ quiet: true });
   animToken++;
+  camToken++; // stop any walk-through
   map.clearShapes('route-anim');
   map.clearMarkers('walk-head');
   highlightCard(null);
@@ -626,6 +530,7 @@ function clearRoute() {
 async function showRouteTo(placeId) {
   const p = current?.places.find((x) => x.id === placeId);
   if (!p) return;
+  if (sim) stopSimulation({ quiet: true });
   highlightCard(placeId);
 
   let geometry = p.walkGeometry;
@@ -662,6 +567,7 @@ async function showRouteTo(placeId) {
     <div class="route-card">
       <div><strong>Walking to ${esc(p.name)}</strong></div>
       <div class="meta">${fmtDistance(distanceM)} · about ${fmtTime(durationS)} on foot${p.carS != null ? ` · car ${fmtTime(p.carS)}` : ''}</div>
+      <button type="button" class="link-btn" data-flythrough="1">Walk-through (3D)</button>
       <button type="button" class="link-btn" data-clear-route="1">Clear route</button>
     </div>`);
   setStatus(`${p.name}: ${fmtDistance(distanceM)}, about ${fmtTime(durationS)} on foot.`);
@@ -670,6 +576,7 @@ async function showRouteTo(placeId) {
 function showJourney(targetId) {
   const j = current?.transit?.journeys?.find((x) => x.target.id === targetId);
   if (!j?.itinerary) return;
+  if (sim) stopSimulation({ quiet: true });
   const segments = j.itinerary.legs
     .filter((l) => l.geometry)
     .map((l) => {
@@ -687,6 +594,7 @@ function showJourney(targetId) {
       <div><strong>Journey to ${esc(j.target.name)}</strong></div>
       <div class="meta">${esc(j.itinerary.label.replace(/_/g, ' '))} · ${fmtTime(j.itinerary.durationS)} · ${j.itinerary.changes} change${j.itinerary.changes === 1 ? '' : 's'}</div>
       <div class="meta">Depart ${esc(j.itinerary.departAt || '-')} → arrive ${esc(j.itinerary.arriveAt || '-')}</div>
+      <button type="button" class="link-btn" data-flythrough="1">Walk-through (3D)</button>
       <button type="button" class="link-btn" data-clear-route="1">Clear route</button>
     </div>`);
   setStatus(`Journey to ${j.target.name} drawn on the map.`);
@@ -703,6 +611,50 @@ map.on('marker-click', ({ id }) => {
   }
 });
 
+// ---------- Simulated walk (demo) ----------
+function renderSimPanel(data) {
+  if (!data.places.length) return '';
+  const places = [...data.places].sort((a, b) => (a.walkS ?? Infinity) - (b.walkS ?? Infinity));
+  const defaultId = places[0]?.id;
+  const groups = data.stats.filter((s) => s.count > 0);
+  const options = groups
+    .map((g) => {
+      const items = places.filter((p) => p.groupKey === g.key);
+      if (!items.length) return '';
+      return `<optgroup label="${esc(g.title)}">${items
+        .map((p) => `<option value="${esc(p.id)}"${p.id === defaultId ? ' selected' : ''}>${esc(p.name || 'Unnamed')} - ${fmtTime(p.walkS)} walk${p.timeSource === 'matrix' ? '*' : ''}</option>`)
+        .join('')}</optgroup>`;
+    })
+    .join('');
+  return `
+    <section class="sim-panel" id="sim-panel" aria-label="Simulated walk demo">
+      <div class="sim-head">
+        <strong>Demo: simulated walk</strong>
+        <span class="sim-badge">Simulated</span>
+      </div>
+      <p class="sim-note">Moves a demo marker from the last known point to a place along a walking route. Not a real person or live GPS.</p>
+      <label class="sim-field">Destination
+        <select id="sim-dest">${options}</select>
+      </label>
+      <div class="sim-row">
+        <label class="sim-field">Speed
+          <select id="sim-speed">
+            <option value="1">1x (real time)</option>
+            <option value="5">5x</option>
+            <option value="20" selected>20x</option>
+            <option value="60">60x</option>
+          </select>
+        </label>
+        <div class="sim-buttons">
+          <button type="button" id="sim-start" class="sim-btn primary" data-sim-start="1">Start</button>
+          <button type="button" id="sim-pause" class="sim-btn" data-sim-pause="1" hidden>Pause</button>
+          <button type="button" id="sim-stop" class="sim-btn" data-sim-stop="1" hidden>Stop</button>
+        </div>
+      </div>
+      <div id="sim-status" class="sim-status" role="status">Ready. Pick a destination and press Start.</div>
+    </section>`;
+}
+
 // ---------- Results panel ----------
 function renderResults(data, area) {
   const where = [area?.place, area?.road, area?.locality, area?.city].filter(Boolean).join(', ');
@@ -712,7 +664,7 @@ function renderResults(data, area) {
     <div class="origin"><strong>Last known point:</strong> ${esc(where || `${data.point.lat.toFixed(5)}, ${data.point.lng.toFixed(5)}`)}</div>
     <div id="route-info"></div>
     ${renderHelper(data)}
-    ${data.places.length || data.transit?.journeys?.length ? renderRecommendations(data) : ''}
+    ${renderSimPanel(data)}
     ${data.places.length ? renderAnalytics(data) : ''}
     ${renderJourneys(data.transit?.journeys || [])}
     ${renderBoards(data.transit?.boards || [])}
@@ -724,7 +676,6 @@ function renderResults(data, area) {
           <option value="distance" ${sortBy === 'distance' ? 'selected' : ''}>Sort by distance</option>
         </select>
       </div>
-      ${exportBar(data)}
       <div id="place-list">${renderList(data)}</div>
       <p class="legend">* walk time estimated from coordinates; others come from exact walking routes. Click a place or a marker on the map to see its route.</p>
     </section>
@@ -742,14 +693,10 @@ function renderResults(data, area) {
 
 // One delegated listener for everything clickable in the results panel.
 resultsEl.addEventListener('click', (e) => {
-  const exp = e.target.closest('[data-export]');
-  if (exp) {
-    if (!current) return;
-    const stamp = stampForFile();
-    if (exp.dataset.export === 'places') downloadCsv(`nearby-${current.mode}-places-${stamp}.csv`, placesCsv(current));
-    else downloadCsv(`nearby-${current.mode}-transit-${stamp}.csv`, transitCsv(current));
-    return;
-  }
+  if (e.target.closest('[data-sim-start]')) return startSimulation();
+  if (e.target.closest('[data-sim-pause]')) return toggleSimPause();
+  if (e.target.closest('[data-sim-stop]')) return stopSimulation();
+  if (e.target.closest('[data-flythrough]')) return flyThrough(lastRoute);
   if (e.target.closest('[data-clear-route]')) return clearRoute();
   const routeBtn = e.target.closest('[data-route]');
   if (routeBtn) return showRouteTo(routeBtn.dataset.route);
@@ -762,8 +709,8 @@ resultsEl.addEventListener('click', (e) => {
 // ---------- Map ----------
 function clearMapLayers() {
   animToken++;
-  for (const prefix of ['reach-', 'route-', 'transit-']) map.clearShapes(prefix);
-  for (const prefix of ['nearby-', 'origin', 'helper', 'journey-', 'walk-head']) map.clearMarkers(prefix);
+  for (const prefix of ['reach-', 'route-', 'transit-', 'sim-']) map.clearShapes(prefix);
+  for (const prefix of ['nearby-', 'origin', 'helper', 'journey-', 'walk-head', 'sim-']) map.clearMarkers(prefix);
   map.clearRoutes();
 }
 
@@ -830,6 +777,500 @@ function drawMap(data) {
   else map.flyTo({ center: data.point, zoom: 15 });
 }
 
+// ---------- 3D view and walk-through ----------
+const tiltBtn = document.getElementById('tilt-btn');
+const northBtn = document.getElementById('north-btn');
+let tilted = false;
+
+function syncTiltButton(on) {
+  tilted = on;
+  tiltBtn.setAttribute('aria-pressed', String(on));
+  tiltBtn.textContent = on ? '2D view' : '3D view';
+}
+
+function setTilt(on) {
+  syncTiltButton(on);
+  map.easeTo({ pitch: on ? 60 : 0, duration: 600 });
+  try {
+    map.setTerrain(on, 1.5); // elevation, where the map supports it
+  } catch {
+    /* terrain not available: tilt still works */
+  }
+}
+
+tiltBtn.addEventListener('click', () => setTilt(!tilted));
+northBtn.addEventListener('click', () => map.easeTo({ bearing: 0, duration: 500 }));
+
+// Compass bearing from a to b, degrees clockwise from north.
+function bearingDeg(a, b) {
+  const rad = (d) => (d * Math.PI) / 180;
+  const dx = (b.lng - a.lng) * Math.cos(rad(a.lat));
+  const dy = b.lat - a.lat;
+  return ((Math.atan2(dx, dy) * 180) / Math.PI + 360) % 360;
+}
+
+// Camera follows the route from the start, looking ahead along it, tilted.
+function flyThrough(points) {
+  if (!points || points.length < 2) return setStatus('Draw a route first, then start the walk-through.', true);
+  const token = ++camToken;
+  const DURATION_MS = 12000;
+  const LOOK_AHEAD = 3;
+  syncTiltButton(true);
+  map.easeTo({ center: points[0], pitch: 60, zoom: 17, duration: 700 });
+  setStatus('Walk-through: press Clear route to stop.');
+  setTimeout(() => {
+    const start = performance.now();
+    const step = (now) => {
+      if (token !== camToken) return; // stopped or replaced
+      const t = Math.min(1, (now - start) / DURATION_MS);
+      const idx = Math.min(points.length - 2, Math.floor(t * (points.length - 1)));
+      const a = points[idx];
+      const b = points[Math.min(points.length - 1, idx + LOOK_AHEAD)];
+      map.jumpTo({ center: a, bearing: bearingDeg(a, b), pitch: 60, zoom: 17 });
+      if (t < 1) requestAnimationFrame(step);
+      else setStatus('Walk-through finished.');
+    };
+    requestAnimationFrame(step);
+  }, 750);
+}
+
+// ---------- Live departures ----------
+const BOARD_REFRESH_MS = 45000;
+
+function stopBoardRefresh() {
+  if (boardTimer) clearInterval(boardTimer);
+  boardTimer = null;
+}
+
+function startBoardRefresh() {
+  stopBoardRefresh();
+  const boards = current?.transit?.boards || [];
+  if (!boards.length) return;
+  const snapshot = current;
+  const ids = boards.map((b) => b.stop.id);
+  const stamp = document.getElementById('boards-updated');
+  if (stamp) stamp.textContent = 'refreshes every 45 s';
+  boardTimer = setInterval(() => refreshBoards(snapshot, ids), BOARD_REFRESH_MS);
+}
+
+async function refreshBoards(snapshot, ids) {
+  if (snapshot !== current) return stopBoardRefresh(); // a newer search replaced these results
+  if (document.hidden) return; // skip while the tab is in the background
+  try {
+    const { boards, updatedAt } = await post('/api/departures', { stopIds: ids });
+    if (snapshot !== current) return;
+    for (const b of boards) {
+      if (!b.departures) continue; // keep the last times if this stop failed
+      const list = resultsEl.querySelector(`.stop[data-stop="${CSS.escape(b.stopId)}"] .dep-list`);
+      if (list) list.innerHTML = depsHtml(b.departures);
+    }
+    const stamp = document.getElementById('boards-updated');
+    if (stamp) stamp.textContent = `updated ${new Date(updatedAt).toLocaleTimeString()}`;
+  } catch {
+    /* keep the last times on screen; the next refresh tries again */
+  }
+}
+
+// ---------- Live location (the person using the app) ----------
+const FOLLOW_MIN_MOVE_M = 25;
+const FOLLOW_MIN_GAP_MS = 20000;
+const SIM_FOLLOW_MIN_GAP_MS = 4000; // demo walker re-plans more often so the live route is visible
+
+// Good enough for a few hundred metres.
+function metresBetween(a, b) {
+  const rad = (d) => (d * Math.PI) / 180;
+  const x = (b.lng - a.lng) * Math.cos(rad((a.lat + b.lat) / 2));
+  const y = b.lat - a.lat;
+  return Math.hypot(x, y) * 111320;
+}
+
+function startFollowing() {
+  if (!navigator.geolocation || watchId != null) return;
+  watchId = navigator.geolocation.watchPosition(
+    onLiveFix,
+    (err) => {
+      stopFollowing();
+      setStatus(GEO_ERRORS[err.code] || `Live location stopped: ${err.message}`, true);
+    },
+    { enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 },
+  );
+}
+
+function stopFollowing() {
+  if (watchId != null) navigator.geolocation.clearWatch(watchId);
+  watchId = null;
+  followCalc = null;
+  liveReq++;
+}
+
+async function onLiveFix(pos) {
+  const req = ++liveReq;
+  const simulated = Boolean(sim);
+  const loc = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+  const moved = userLoc ? metresBetween(userLoc, loc) : Infinity;
+  userLoc = loc;
+  helperEl.value = `${loc.lat.toFixed(6)},${loc.lng.toFixed(6)}`;
+  map.clearMarkers('me');
+  map.addMarker({
+    id: 'me',
+    kind: 'origin',
+    location: loc,
+    label: simulated ? 'Demo' : undefined,
+    title: simulated ? 'Simulated location (demo)' : 'Your location (live)',
+  });
+
+  // Re-plan the helper's walk to the last known point, but not on every tiny GPS jitter.
+  if (!current) return;
+  const now = Date.now();
+  const minGap = simulated ? SIM_FOLLOW_MIN_GAP_MS : FOLLOW_MIN_GAP_MS;
+  const due = !followCalc || (moved >= FOLLOW_MIN_MOVE_M && now - followCalc.at >= minGap);
+  if (!due) return;
+  followCalc = { at: now };
+  try {
+    const { routes } = await post('/api/route', { origin: loc, destination: current.point, profile: 'walk' });
+    if (req !== liveReq) return; // stopped, replaced, or a newer fix arrived
+    const r = routes[0];
+    if (!r) return;
+    if (typeof r.geometry === 'string') {
+      map.drawLine('route-helper', r.geometry, { colour: '#1e88e5', width: 5, dashed: true, opacity: 0.9 });
+    }
+    const txt = document.getElementById('helper-card-text');
+    if (txt) txt.textContent = `walk ${fmtTime(r.durationS)} · ${fmtDistance(r.distanceM)} (${simulated ? 'simulated' : 'live'})`;
+  } catch {
+    /* keep the last route on screen */
+  }
+}
+
+// ---------- Simulated walk (demo) ----------
+const SIM_ROUTE_COLOUR = '#00897b';
+
+function setSimStatus(msg, isError = false) {
+  const el = document.getElementById('sim-status');
+  if (!el) return;
+  el.textContent = msg;
+  el.classList.toggle('error', isError);
+}
+
+function pathMetrics(points) {
+  const cum = [0];
+  for (let i = 1; i < points.length; i++) cum.push(cum[i - 1] + metresBetween(points[i - 1], points[i]));
+  return { cum, total: cum[cum.length - 1] };
+}
+
+function pointAtDistance(points, cum, dist) {
+  if (!points.length) return null;
+  if (dist <= 0) return points[0];
+  const total = cum[cum.length - 1];
+  if (dist >= total) return points[points.length - 1];
+  let i = 1;
+  while (i < cum.length && cum[i] < dist) i++;
+  const a = points[i - 1];
+  const b = points[i];
+  const segLen = cum[i] - cum[i - 1];
+  const t = segLen > 0 ? (dist - cum[i - 1]) / segLen : 0;
+  return { lat: a.lat + (b.lat - a.lat) * t, lng: a.lng + (b.lng - a.lng) * t };
+}
+
+function pathUntil(points, cum, dist, pos) {
+  const out = [];
+  let i = 0;
+  while (i < points.length && cum[i] < dist) {
+    out.push(points[i]);
+    i++;
+  }
+  if (pos && (!out.length || metresBetween(out[out.length - 1], pos) > 0.5)) out.push(pos);
+  return out;
+}
+
+function drawSimProgress(s, dist, pos) {
+  map.clearShapes('sim-progress');
+  if (dist <= 0) return;
+  const pts = pathUntil(s.points, s.cum, dist, pos);
+  if (pts.length >= 2) {
+    map.drawLine('sim-progress', pts, { colour: SIM_ROUTE_COLOUR, width: 6, opacity: 0.95, casing: '#ffffff', above: true });
+  }
+}
+
+function simProgressText(s, dist) {
+  const frac = s.total > 0 ? Math.min(1, Math.max(0, dist / s.total)) : 0;
+  const remaining = Math.max(0, s.total - dist);
+  const etaS = Math.max(0, s.durationS * (1 - frac));
+  return `${Math.round(frac * 100)}% - ${fmtDistance(remaining)} to go - about ${fmtTime(etaS)} left (simulated)`;
+}
+
+function updateSimStatus(s, dist) {
+  setSimStatus(simProgressText(s, dist));
+}
+
+function updateSimButtons() {
+  const start = document.getElementById('sim-start');
+  const pause = document.getElementById('sim-pause');
+  const stop = document.getElementById('sim-stop');
+  if (!start || !pause || !stop) return;
+  if (!sim) {
+    start.hidden = false;
+    start.disabled = false;
+    start.textContent = 'Start';
+    pause.hidden = true;
+    stop.hidden = true;
+    return;
+  }
+  if (sim.finished) {
+    start.hidden = false;
+    start.disabled = false;
+    start.textContent = 'Start again';
+    pause.hidden = true;
+    stop.hidden = false;
+    stop.textContent = 'Stop';
+    return;
+  }
+  start.hidden = true;
+  start.disabled = false;
+  pause.hidden = false;
+  pause.textContent = sim.running ? 'Pause' : 'Resume';
+  stop.hidden = false;
+  stop.textContent = 'Stop';
+}
+
+function resetSimStartButton() {
+  const start = document.getElementById('sim-start');
+  if (start) {
+    start.disabled = false;
+    start.textContent = 'Start';
+  }
+}
+
+function restoreSimInputs(s) {
+  if (!s) return;
+  if (s.prevHelper !== undefined) helperEl.value = s.prevHelper;
+  userLoc = s.prevUserLoc ?? null;
+  followCalc = null;
+}
+
+function restoreHelperVisuals() {
+  map.clearShapes('route-helper');
+  if (!current) return;
+  const h = current.helperRoute;
+  if (h?.walk?.geometry && typeof h.walk.geometry === 'string') {
+    map.drawLine('route-helper', h.walk.geometry, { colour: '#1e88e5', width: 5, dashed: true, opacity: 0.9 });
+  }
+  const card = document.getElementById('helper-card');
+  if (card) {
+    const html = renderHelper(current);
+    if (html) card.outerHTML = html;
+  }
+}
+
+function emitSimFix(s, dist) {
+  const pos = pointAtDistance(s.points, s.cum, dist);
+  if (!pos) return;
+  s.lastDist = dist;
+  s.lastFixAt = performance.now();
+  drawSimProgress(s, dist, pos);
+  onLiveFix({ coords: { latitude: pos.lat, longitude: pos.lng } });
+}
+
+function simFrame(now) {
+  const s = sim;
+  if (!s || s.finished) return;
+  const speedEl = document.getElementById('sim-speed');
+  const speed = Math.max(1, Number(speedEl?.value) || 20);
+  const dt = Math.min(0.5, Math.max(0, (now - s.lastTs) / 1000));
+  s.lastTs = now;
+  s.simS = Math.min(s.durationS, s.simS + dt * speed);
+  const frac = s.durationS > 0 ? s.simS / s.durationS : 1;
+  const dist = frac * s.total;
+  if (now - s.lastFixAt >= 400 || frac >= 1) {
+    emitSimFix(s, dist);
+    updateSimStatus(s, dist);
+  }
+  if (frac >= 1) {
+    finishSimulation(s);
+    return;
+  }
+  s.rafId = requestAnimationFrame(simFrame);
+}
+
+function finishSimulation(s) {
+  if (sim !== s) return;
+  s.running = false;
+  s.finished = true;
+  s.simS = s.durationS;
+  if (s.rafId) cancelAnimationFrame(s.rafId);
+  s.rafId = null;
+  updateSimButtons();
+  setSimStatus(`Arrived at ${s.dest.name} (simulated). Press Start again to replay, or Stop to clear.`);
+  setStatus(`Simulated walk finished at ${s.dest.name} (demo only, not a real location).`);
+}
+
+async function startSimulation() {
+  if (!current) return;
+  const destId = document.getElementById('sim-dest')?.value;
+  const p = current.places.find((x) => x.id === destId);
+  if (!p) return;
+
+  stopSimulation({ quiet: true });
+  const token = ++simToken;
+  const startBtn = document.getElementById('sim-start');
+  if (startBtn) {
+    startBtn.disabled = true;
+    startBtn.textContent = 'Getting route...';
+  }
+  setSimStatus(`Getting a walking route to ${p.name}...`);
+
+  let geometry = p.walkGeometry;
+  let durationS = p.walkS;
+  if (!geometry) {
+    try {
+      const { routes } = await post('/api/route', {
+        origin: current.point,
+        destination: { ...p.location, placeId: p.id },
+        profile: 'walk',
+      });
+      if (token !== simToken) return;
+      const r = routes[0];
+      if (!r) {
+        resetSimStartButton();
+        setSimStatus(`No walking route to ${p.name}.`, true);
+        return;
+      }
+      geometry = r.geometry;
+      durationS = r.durationS;
+    } catch (e) {
+      if (token !== simToken) return;
+      resetSimStartButton();
+      setSimStatus(`Could not get a walking route: ${e.message}`, true);
+      return;
+    }
+  }
+  if (token !== simToken) return;
+
+  const points = decodePolyline(geometry);
+  if (points.length < 2) {
+    resetSimStartButton();
+    setSimStatus(`No walking route to ${p.name}.`, true);
+    return;
+  }
+  const { cum, total } = pathMetrics(points);
+  if (!(total > 0)) {
+    resetSimStartButton();
+    setSimStatus(`The walking route to ${p.name} is too short to simulate.`, true);
+    return;
+  }
+
+  stopFollowing(); // real GPS must not fight the demo marker
+  sim = {
+    token,
+    dest: p,
+    points,
+    cum,
+    total,
+    durationS: Number(durationS) > 0 ? Number(durationS) : total / 1.4,
+    simS: 0,
+    lastTs: performance.now(),
+    lastFixAt: -Infinity,
+    lastDist: 0,
+    running: true,
+    finished: false,
+    rafId: null,
+    prevHelper: helperEl.value,
+    prevUserLoc: userLoc,
+  };
+  followCalc = { at: Date.now() }; // no helper re-plan for the very first fix at the origin
+
+  map.clearShapes('sim-');
+  map.drawLine('sim-route', points, { colour: SIM_ROUTE_COLOUR, width: 5, dotted: true, opacity: 0.9, casing: '#ffffff', above: true });
+  map.fitBounds(points, { padding: 80 });
+  updateSimButtons();
+  emitSimFix(sim, 0);
+  updateSimStatus(sim, 0);
+  sim.rafId = requestAnimationFrame(simFrame);
+  setStatus(`Simulated walk to ${p.name} running (demo only, not a real location).`);
+}
+
+function toggleSimPause() {
+  const s = sim;
+  if (!s || s.finished) return;
+  if (s.running) {
+    s.running = false;
+    if (s.rafId) cancelAnimationFrame(s.rafId);
+    s.rafId = null;
+    updateSimButtons();
+    setSimStatus(`Paused - ${simProgressText(s, s.lastDist)}`);
+    setStatus('Simulated walk paused (demo only).');
+  } else {
+    s.running = true;
+    s.lastTs = performance.now();
+    updateSimButtons();
+    s.rafId = requestAnimationFrame(simFrame);
+    setStatus(`Simulated walk to ${s.dest.name} running (demo only, not a real location).`);
+  }
+}
+
+function stopSimulation({ quiet = false } = {}) {
+  const s = sim;
+  sim = null;
+  simToken++;
+  liveReq++;
+  map.clearShapes('sim-');
+  if (s) {
+    if (s.rafId) cancelAnimationFrame(s.rafId);
+    map.clearMarkers('me');
+    restoreSimInputs(s);
+    if (s.prevUserLoc) {
+      map.addMarker({ id: 'me', kind: 'origin', location: s.prevUserLoc, title: 'Your location' });
+    }
+    restoreHelperVisuals();
+  }
+  const start = document.getElementById('sim-start');
+  const pause = document.getElementById('sim-pause');
+  const stop = document.getElementById('sim-stop');
+  if (start) {
+    start.hidden = false;
+    start.disabled = false;
+    start.textContent = 'Start';
+  }
+  if (pause) {
+    pause.hidden = true;
+    pause.textContent = 'Pause';
+  }
+  if (stop) stop.hidden = true;
+  if (!quiet) setSimStatus('Simulation stopped. The demo marker was removed.');
+}
+
+// ---------- Map legend ----------
+// Same colours as the map layers: walking-time zones in drawMap, categories from the results.
+const legendEl = document.getElementById('map-legend');
+const ZONE_COLOURS = [
+  { minutes: 5, colour: '#2e7d32' },
+  { minutes: 10, colour: '#f9a825' },
+  { minutes: 15, colour: '#c62828' },
+];
+
+function renderMapLegend(data) {
+  const cats = data.stats.filter((s) => s.count > 0);
+  const hasTransit = (data.transit?.journeys || []).some((j) => j.itinerary);
+  const hasHelper = Boolean(data.helperRoute?.walk);
+  const line = (colour, style) => `<span class="lg-line" style="border-top-color:${colour};border-top-style:${style}"></span>`;
+
+  legendEl.innerHTML = `
+    <details open>
+      <summary>Map key</summary>
+      <div class="lg-head">Places (colour)</div>
+      ${cats.length ? cats.map((s) => `<div class="lg-row"><span class="dot" style="background:${esc(s.colour)}"></span>${esc(s.title)} (${s.count})</div>`).join('') : '<div class="muted">None found</div>'}
+      <div class="lg-head">Shaded areas: walk time from you</div>
+      ${ZONE_COLOURS.map((z) => `<div class="lg-row"><span class="lg-fill" style="background:${z.colour};opacity:0.35;border:1px solid ${z.colour}"></span>Within ${z.minutes} min on foot</div>`).join('')}
+      <div class="lg-head">Routes</div>
+      <div class="lg-row">${line('#9e9e9e', 'dotted')}Walking, animated route</div>
+      <div class="lg-row">Walking route to a place, in that place's colour</div>
+      ${hasTransit ? `<div class="lg-row">${line('#6a1b9a', 'dashed')}Public transport leg</div>` : ''}
+      ${hasHelper ? `<div class="lg-row">${line('#1e88e5', 'dashed')}Helper's walk to last known point</div>` : ''}
+      <div class="lg-head">Markers</div>
+      <div class="lg-row">Pin: you / last known point. Click any place pin for its route.</div>
+    </details>`;
+  legendEl.hidden = false;
+}
+
 // ---------- Main flow ----------
 const GEO_ERRORS = {
   1: 'Location permission was denied. Allow location for this site in your browser settings, or type your location instead.',
@@ -838,6 +1279,7 @@ const GEO_ERRORS = {
 };
 
 useLocBtn.addEventListener('click', () => {
+  if (sim) stopSimulation({ quiet: true });
   if (!navigator.geolocation) return setStatus('This browser cannot read your location. Type it instead.', true);
   setStatus('Reading your location...');
   useLocBtn.disabled = true;
@@ -849,12 +1291,13 @@ useLocBtn.addEventListener('click', () => {
       map.clearMarkers('me');
       map.addMarker({ id: 'me', kind: 'origin', location: userLoc, title: 'Your location' });
       map.flyTo({ center: userLoc, zoom: 14 });
+      startFollowing();
       try {
         const { area } = await post('/api/resolve', { input: helperEl.value });
         const where = [area?.road, area?.locality, area?.city].filter(Boolean).join(', ');
-        setStatus(`Your location: ${where || helperEl.value}. Press Find.`);
+        setStatus(`Your location: ${where || helperEl.value}. Following live. Press Find.`);
       } catch {
-        setStatus('Your location is set. Press Find.');
+        setStatus('Your location is set and followed live. Press Find.');
       }
     },
     (err) => {
@@ -868,11 +1311,15 @@ useLocBtn.addEventListener('click', () => {
 clearBtn.addEventListener('click', () => {
   runId++; // cancel any search still in progress
   current = null;
+  if (sim) stopSimulation({ quiet: true });
+  stopFollowing();
+  stopBoardRefresh();
   inputEl.value = '';
   helperEl.value = '';
   openNowEl.checked = false;
   userLoc = null;
   clearMapLayers();
+  legendEl.hidden = true;
   map.clearMarkers('me');
   setBusy(false);
   setStatus('');
@@ -891,6 +1338,9 @@ form.addEventListener('submit', async (ev) => {
   }
 
   const id = ++runId;
+  stopSimulation({ quiet: true });
+  stopBoardRefresh();
+  followCalc = null;
   resultsEl.innerHTML = '';
   setBusy(true, 'Finding...');
   setStatus('Finding the location...');
@@ -914,7 +1364,9 @@ form.addEventListener('submit', async (ev) => {
 
     current = { ...data, point, area };
     drawMap(current);
+    renderMapLegend(current);
     renderResults(current, area);
+    startBoardRefresh();
 
     const n = current.places.length;
     const summary = n
@@ -948,3 +1400,73 @@ try {
 } catch {
   /* ignore */
 }
+
+// ---------- Resizable results panel ----------
+const SPLIT_KEY = 'nearbyHelper.resultsWidth';
+const DEFAULT_RESULTS_W = 340;
+const MIN_RESULTS_W = 240;
+const MIN_MAP_W = 240;
+const splitter = document.getElementById('splitter');
+const mainEl = document.querySelector('main');
+
+// Clamp to the space available and apply. Returns the width used.
+function setResultsWidth(px) {
+  const max = Math.max(MIN_RESULTS_W, mainEl.clientWidth - MIN_MAP_W - splitter.offsetWidth);
+  const w = Math.min(max, Math.max(MIN_RESULTS_W, Math.round(px)));
+  document.documentElement.style.setProperty('--results-w', `${w}px`);
+  map.resize();
+  return w;
+}
+
+function resetResultsWidth() {
+  document.documentElement.style.removeProperty('--results-w');
+  try {
+    localStorage.removeItem(SPLIT_KEY);
+  } catch {
+    /* ignore */
+  }
+  map.resize();
+}
+
+try {
+  const saved = Number(localStorage.getItem(SPLIT_KEY));
+  if (saved) setResultsWidth(saved);
+} catch {
+  /* ignore */
+}
+
+splitter.addEventListener('pointerdown', (e) => {
+  if (e.button !== 0) return;
+  e.preventDefault();
+  splitter.setPointerCapture(e.pointerId);
+  splitter.classList.add('dragging');
+  document.body.classList.add('resizing');
+  const right = mainEl.getBoundingClientRect().right;
+  let last = null;
+  const move = (ev) => {
+    last = setResultsWidth(right - ev.clientX - splitter.offsetWidth / 2);
+  };
+  const up = () => {
+    splitter.removeEventListener('pointermove', move);
+    splitter.removeEventListener('pointerup', up);
+    splitter.removeEventListener('pointercancel', up);
+    splitter.classList.remove('dragging');
+    document.body.classList.remove('resizing');
+    if (last != null) {
+      try {
+        localStorage.setItem(SPLIT_KEY, String(last));
+      } catch {
+        /* ignore */
+      }
+    }
+  };
+  splitter.addEventListener('pointermove', move);
+  splitter.addEventListener('pointerup', up);
+  splitter.addEventListener('pointercancel', up);
+});
+
+splitter.addEventListener('dblclick', resetResultsWidth);
+window.addEventListener('resize', () => {
+  const current = parseInt(getComputedStyle(document.documentElement).getPropertyValue('--results-w'), 10);
+  setResultsWidth(Number.isFinite(current) ? current : DEFAULT_RESULTS_W);
+});

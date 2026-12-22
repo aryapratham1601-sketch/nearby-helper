@@ -57,7 +57,15 @@
     </header>
 
     <main>
-      <div id="map"></div>
+      <div id="mapwrap">
+        <div id="map"></div>
+        <div id="map-legend" class="map-legend" hidden></div>
+        <div class="map-tools">
+          <button type="button" id="tilt-btn" aria-pressed="false" title="Tilt the map for a 3D view">3D view</button>
+          <button type="button" id="north-btn" title="Face north">Reset north</button>
+        </div>
+      </div>
+      <div id="splitter" role="separator" aria-orientation="vertical" aria-label="Drag to resize the results panel" title="Drag to resize. Double-click to reset."></div>
       <aside id="results" aria-live="polite"></aside>
     </main>
 
@@ -93,6 +101,12 @@
           <li>Optional: enter your own location, or press <em>Use my location</em>. This lets you see a walking route from you.</li>
           <li>Choose a category and press <em>Find</em>. Click any place to see its walking route.</li>
         </ol>
+
+        <h3>Demo: simulated walk</h3>
+        <p>
+          After a search, the <em>Demo: simulated walk</em> panel moves a clearly labelled demo marker from the
+          last known point to a chosen place along a real walking route. It is not a real person or live GPS.
+        </p>
 
         <h3>What it does not do</h3>
         <ul>

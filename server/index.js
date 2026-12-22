@@ -604,6 +604,24 @@ app.post('/api/route', async (req, res, next) => {
   }
 });
 
+// Live refresh: next departures for stops already shown in a search (no full re-analysis).
+app.post('/api/departures', async (req, res, next) => {
+  try {
+    const ids = Array.isArray(req.body?.stopIds)
+      ? req.body.stopIds.filter((id) => typeof id === 'string' && id.length > 0 && id.length < 200).slice(0, 8)
+      : [];
+    const boards = await Promise.all(
+      ids.map(async (stopId) => ({
+        stopId,
+        departures: await departuresFrom(stopId).catch(() => null),
+      })),
+    );
+    res.json({ updatedAt: new Date().toISOString(), boards });
+  } catch (e) {
+    next(e);
+  }
+});
+
 // Error handler: always JSON.
 app.use((err, _req, res, _next) => {
   const status = err.status && err.status >= 400 && err.status < 600 ? err.status : 500;
