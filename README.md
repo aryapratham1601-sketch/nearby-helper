@@ -1,6 +1,6 @@
 # Nearby Helper
 
-Find nearby help, food, walking routes and public transport around a last known point, using Mappls map data.
+Find nearby help, food, and walking routes around a last known point, using Mappls map data.
 
 **Live app:** https://aryapratham1601-sketch.github.io/nearby-helper/
 
@@ -13,19 +13,19 @@ Find nearby help, food, walking routes and public transport around a last known 
 - **Food and cafes:** restaurants, cafes, fast food, sweets and bakeries, bars and pubs within 2 km.
 - **Walking and driving times:** exact walking routes for the nearest places and estimated times for the rest.
 - **Reachability:** 5, 10 and 15 minute walking areas drawn on the map, plus a histogram of walking times and category gaps.
-- **Public transport:** nearby stops, next departures, and planned journeys with transit legs.
 - **Helper route:** optional route from your location to the last known point.
 - **3D World map:** the map is drawn by Mappls' immersive 3D engine — terrain, buildings, trees and water, with orbit and tilt controls. Where WebGL2 is not available it falls back to the flat map automatically (add `?2d` to force the flat map).
 - **Map tools:** 3D view toggle, reset north, walking route animation, and a 3D walk-through along a route.
-- **Live features:** live departures refresh every 45 seconds; after "Use my location" the device's own position is followed and the helper route is re-planned as it moves. Only the device using the app is tracked.
-- **Demo: simulated walk:** moves a clearly labelled demo marker along a real walking route at 1x, 5x, 20x or 60x speed. It is synthetic and not a real person or live GPS.
+- **Live features:** after "Use my location" the device's own position is followed and the helper route is re-planned as it moves. Only the device using the app is tracked.
+- **Demo: simulated walk:** a 3D person figure walks a real walking route at 1x, 5x, 20x or 60x speed. It is synthetic and not a real person or live GPS.
+- **Face view (CCTV):** when a route is selected, the places whose front likely faced the walker are listed, so their front cameras could be checked. Estimate only — camera positions are not known.
 
 ## Tech stack
 
 - [Vite](https://vite.dev/) + vanilla JavaScript frontend
 - [Mappls Maps GL](https://www.mappls.com/) for the flat-map fallback
 - [`@mapplsworld/immersive`](https://developers.mappls.world/docs/sdk/immersive) for the 3D World
-- Mappls REST APIs for geocoding, places, routes, matrix, isochrones and transit
+- Mappls REST APIs for geocoding, places, routes, matrix and isochrones
 - Express API server for local development
 - Browser-side API module for the static GitHub Pages build
 

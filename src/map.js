@@ -84,6 +84,7 @@ function createImmersive(containerId, { apiKey, apiBase, center, zoom }) {
   });
 
   const markers = new Map(); // id -> MarkerHandle, for moveMarker
+  const figures = new Map(); // id -> Figure, for the simulated walker
   if (typeof window !== 'undefined') window.__IMMERSIVE__ = view;
 
   const currentLookAt = () => view.getLookAt();
@@ -219,6 +220,19 @@ function createImmersive(containerId, { apiKey, apiBase, center, zoom }) {
     },
     resize() {
       view.resize();
+    },
+    setWalker(position, heading) {
+      figures.set('walker', {
+        id: 'walker',
+        kind: 'person',
+        position: { lng: position.lng, lat: position.lat },
+        heading: Number.isFinite(heading) ? heading : 0,
+      });
+      view.setFigures([...figures.values()]);
+    },
+    clearWalker() {
+      figures.delete('walker');
+      view.setFigures(figures.size ? [...figures.values()] : null);
     },
     destroy() {
       if (view.destroy) view.destroy();

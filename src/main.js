@@ -42,7 +42,6 @@ let sortBy = 'walk';
 let animToken = 0; // bumped to cancel a running route animation
 let camToken = 0; // bumped to cancel a running walk-through
 let lastRoute = []; // points of the route currently drawn, for the walk-through
-let boardTimer = null; // live departures refresh
 let watchId = null; // live location follow
 let followCalc = null; // last helper-route recalculation: { at, loc }
 // The user's own position, once read. Used to bias place-name searches toward their city.
@@ -94,8 +93,6 @@ function fmtTime(s) {
   if (mins < 60) return `${mins} min`;
   return `${Math.floor(mins / 60)} h ${mins % 60} min`;
 }
-
-const isWalkLeg = (mode) => /walk/i.test(String(mode || ''));
 
 // Encoded polyline -> [{lat, lng}]. Mappls geometry is usually precision 6; fall back to 5 if
 // the first point is not plausible for India.
@@ -270,66 +267,6 @@ function renderAnalytics(data) {
     </section>`;
 }
 
-// ---------- Transit ----------
-function legChip(leg) {
-  const cls = isWalkLeg(leg.mode) ? 'walk' : 'transit';
-  const what = leg.instruction || `${leg.mode || 'leg'}${leg.to ? ` to ${leg.to}` : ''}`;
-  return `<div class="leg ${cls}"><span class="leg-mode">${esc(leg.mode || '')}</span> ${esc(what)} ${leg.durationS ? `<span class="muted">(${fmtTime(leg.durationS)})</span>` : ''}</div>`;
-}
-
-function renderJourneys(journeys) {
-  if (!journeys.length) return '';
-  return `
-    <h4>Journeys from the last known point</h4>
-    ${journeys
-      .map((j) => {
-        const name = esc(j.target.name || 'Unnamed');
-        if (!j.itinerary) {
-          return `<div class="journey"><strong>${name}</strong><div class="muted">${esc(j.reason || 'No journey found.')}</div></div>`;
-        }
-        const it = j.itinerary;
-        const walkNote = it.label === 'walk_faster' ? '<div class="note">Walking is faster than public transport here.</div>' : '';
-        return `
-          <div class="journey" data-journey="${esc(j.target.id)}" title="Click to animate this journey on the map">
-            <strong>${name}</strong>
-            <div class="meta">${esc(it.label.replace(/_/g, ' '))} · ${fmtTime(it.durationS)} · ${it.changes} change${it.changes === 1 ? '' : 's'}${it.estimated ? ' · estimated' : ''}</div>
-            <div class="meta">Depart ${esc(it.departAt || '-')} → arrive ${esc(it.arriveAt || '-')}</div>
-            ${walkNote}
-            ${it.legs.map(legChip).join('')}
-          </div>`;
-      })
-      .join('')}`;
-}
-
-function depsHtml(departures) {
-  if (!departures || !departures.length) return '<div class="muted">No departures listed right now.</div>';
-  return departures
-    .map((d) => {
-      const tag = d.live ? 'live' : d.estimated ? 'estimated' : d.status || 'scheduled';
-      const when = d.inMin != null ? `in ${d.inMin} min` : d.departsAt ? esc(d.departsAt) : '';
-      return `<div class="dep"><span class="dep-line">${esc(d.line || '')}</span> ${esc(d.headsign || '')} <span class="dep-when">${when}</span> <span class="tag ${tag}">${esc(tag)}</span></div>`;
-    })
-    .join('');
-}
-
-function renderBoards(boards) {
-  if (!boards.length) return '';
-  return `
-    <h4>Next departures at nearby stops <span id="boards-updated" class="muted"></span></h4>
-    ${boards
-      .map((b) => {
-        const s = b.stop;
-        const lines = (s.lines || []).map((l) => esc(l.name)).join(', ');
-        return `
-          <div class="stop" data-stop="${esc(s.id)}">
-            <div><strong>${esc(s.name)}</strong> <span class="muted">${fmtDistance(s.distanceM)}</span></div>
-            <div class="meta">${lines}</div>
-            <div class="dep-list">${depsHtml(b.departures)}</div>
-          </div>`;
-      })
-      .join('')}`;
-}
-
 // ---------- Place list ----------
 function sortedPlaces(places) {
   const key = sortBy === 'walk' ? 'walkS' : 'distanceM';
@@ -472,6 +409,7 @@ function animateSegments(segments, { segmentMs = 900 } = {}) {
   const all = segments.flatMap((s) => s.points);
   if (all.length < 2) return;
   lastRoute = all;
+  renderFaceViews(computeFaceViews(all));
   map.fitBounds(all, { padding: 80 });
   map.addMarker({ id: 'walk-head', kind: 'dot', location: all[0], colour: segments[0].colour, title: 'Route' });
 
@@ -524,6 +462,7 @@ function clearRoute() {
   map.clearMarkers('walk-head');
   highlightCard(null);
   setRouteInfo('');
+  clearFaceViews();
 }
 
 async function showRouteTo(placeId) {
@@ -572,42 +511,10 @@ async function showRouteTo(placeId) {
   setStatus(`${p.name}: ${fmtDistance(distanceM)}, about ${fmtTime(durationS)} on foot.`);
 }
 
-function showJourney(targetId) {
-  const j = current?.transit?.journeys?.find((x) => x.target.id === targetId);
-  if (!j?.itinerary) return;
-  if (sim) stopSimulation({ quiet: true });
-  const segments = j.itinerary.legs
-    .filter((l) => l.geometry)
-    .map((l) => {
-      const walk = isWalkLeg(l.mode);
-      return { points: decodePolyline(l.geometry), colour: walk ? '#757575' : '#6a1b9a', width: walk ? 4 : 6, dotted: walk, dashed: !walk };
-    })
-    .filter((s) => s.points.length > 1);
-  if (!segments.length) {
-    setStatus(`No drawable route for the journey to ${j.target.name}.`, true);
-    return;
-  }
-  animateSegments(segments);
-  setRouteInfo(`
-    <div class="route-card">
-      <div><strong>Journey to ${esc(j.target.name)}</strong></div>
-      <div class="meta">${esc(j.itinerary.label.replace(/_/g, ' '))} · ${fmtTime(j.itinerary.durationS)} · ${j.itinerary.changes} change${j.itinerary.changes === 1 ? '' : 's'}</div>
-      <div class="meta">Depart ${esc(j.itinerary.departAt || '-')} → arrive ${esc(j.itinerary.arriveAt || '-')}</div>
-      <button type="button" class="link-btn" data-flythrough="1">Walk-through (3D)</button>
-      <button type="button" class="link-btn" data-clear-route="1">Clear route</button>
-    </div>`);
-  setStatus(`Journey to ${j.target.name} drawn on the map.`);
-}
-
-// Clicking a marker on the map: a place shows its walking route, a journey shows its legs.
+// Clicking a marker on the map: a place shows its walking route.
 map.on('marker-click', ({ id }) => {
   if (!current) return;
   if (id.startsWith('nearby-')) showRouteTo(id.slice('nearby-'.length));
-  else if (id.startsWith('journey-')) {
-    const idx = Number(id.slice('journey-'.length));
-    const j = current.transit?.journeys?.[idx];
-    if (j) showJourney(j.target.id);
-  }
 });
 
 // ---------- Simulated walk (demo) ----------
@@ -662,11 +569,10 @@ function renderResults(data, area) {
   resultsEl.innerHTML = `
     <div class="origin"><strong>Last known point:</strong> ${esc(where || `${data.point.lat.toFixed(5)}, ${data.point.lng.toFixed(5)}`)}</div>
     <div id="route-info"></div>
+    <div id="face-views"></div>
     ${renderHelper(data)}
     ${renderSimPanel(data)}
     ${data.places.length ? renderAnalytics(data) : ''}
-    ${renderJourneys(data.transit?.journeys || [])}
-    ${renderBoards(data.transit?.boards || [])}
     <section>
       <div class="list-head">
         <h3>Places</h3>
@@ -699,8 +605,6 @@ resultsEl.addEventListener('click', (e) => {
   if (e.target.closest('[data-clear-route]')) return clearRoute();
   const routeBtn = e.target.closest('[data-route]');
   if (routeBtn) return showRouteTo(routeBtn.dataset.route);
-  const journey = e.target.closest('[data-journey]');
-  if (journey) return showJourney(journey.dataset.journey);
   const card = e.target.closest('.card');
   if (card) showRouteTo(card.dataset.id);
 });
@@ -744,23 +648,6 @@ function drawMap(data) {
       });
     }
   }
-
-  // Transit journeys: transit legs dashed purple, walking legs dotted grey.
-  (data.transit?.journeys || []).forEach((j, ji) => {
-    if (!j.itinerary) return;
-    map.addMarker({ id: `journey-${ji}`, kind: 'destination', location: j.target.location, colour: '#6a1b9a', title: `${j.target.name} by transit - click to animate` });
-    j.itinerary.legs.forEach((leg, li) => {
-      if (!leg.geometry) return;
-      const walk = isWalkLeg(leg.mode);
-      map.drawLine(`transit-${ji}-${li}`, leg.geometry, {
-        colour: walk ? '#757575' : '#6a1b9a',
-        width: walk ? 3 : 5,
-        dotted: walk,
-        dashed: !walk,
-        opacity: 0.9,
-      });
-    });
-  });
 
   // Helper's route to the last known point.
   if (data.helperRoute?.walk) {
@@ -808,6 +695,87 @@ function bearingDeg(a, b) {
   return ((Math.atan2(dx, dy) * 180) / Math.PI + 360) % 360;
 }
 
+// ---------- Face view (front CCTV) along a route ----------
+const FACE_VIEW_RADIUS_M = 40;
+const FACE_ON_ROUTE_M = 20;
+const FACE_VIEW_ANGLE_DEG = 45;
+
+// Scalar projection of point p onto segment a-b, in 0..1 (degree space; fine for short segments).
+function projectT(a, b, p) {
+  const dx = b.lng - a.lng;
+  const dy = b.lat - a.lat;
+  const len2 = dx * dx + dy * dy;
+  if (!len2) return 0;
+  return Math.max(0, Math.min(1, ((p.lng - a.lng) * dx + (p.lat - a.lat) * dy) / len2));
+}
+
+// Places whose front likely faced the walker along this route: within FACE_VIEW_RADIUS_M of the
+// path and ahead of the walking direction at the closest approach. Estimate only — no camera data.
+function computeFaceViews(points) {
+  const places = current?.places || [];
+  if (!points || points.length < 2 || !places.length) return [];
+  const out = [];
+  for (const p of places) {
+    if (!p.location) continue;
+    let bestD = Infinity;
+    let seg = 0;
+    let near = null;
+    for (let i = 0; i < points.length - 1; i++) {
+      const a = points[i];
+      const b = points[i + 1];
+      const t = projectT(a, b, p.location);
+      const n = { lat: a.lat + (b.lat - a.lat) * t, lng: a.lng + (b.lng - a.lng) * t };
+      const d = metresBetween(n, p.location);
+      if (d < bestD) {
+        bestD = d;
+        seg = i;
+        near = n;
+      }
+    }
+    if (bestD > FACE_VIEW_RADIUS_M || !near) continue;
+    if (bestD > FACE_ON_ROUTE_M) {
+      const a = points[seg];
+      const b = points[Math.min(points.length - 1, seg + 1)];
+      const walkHeading = bearingDeg(a, b);
+      const toPlace = bearingDeg(near, p.location);
+      const rel = Math.abs(((toPlace - walkHeading + 540) % 360) - 180); // 0 = ahead, 180 = behind
+      if (rel > FACE_VIEW_ANGLE_DEG) continue;
+    }
+    out.push({ place: p, distanceM: bestD });
+  }
+  out.sort((x, y) => x.distanceM - y.distanceM);
+  return out;
+}
+
+function clearFaceViews() {
+  const el = document.getElementById('face-views');
+  if (el) el.innerHTML = '';
+}
+
+function renderFaceViews(list) {
+  const el = document.getElementById('face-views');
+  if (!el) return;
+  if (!list.length) {
+    el.innerHTML = '';
+    return;
+  }
+  el.innerHTML = `
+    <section class="face-views">
+      <h4>May have seen the face (front camera)</h4>
+      <p class="muted">Along this route, these places likely face the walker. Their front CCTV may have recorded them. Estimate only — camera positions are not known.</p>
+      ${list
+        .map(
+          (f) => `
+        <div class="face-row">
+          <span class="dot" style="background:${esc(f.place.colour)}"></span>
+          <strong>${esc(f.place.name || 'Unnamed')}</strong>
+          <span class="muted">~${Math.round(f.distanceM)} m from route</span>
+        </div>`,
+        )
+        .join('')}
+    </section>`;
+}
+
 // Camera follows the route from the start, looking ahead along it, tilted.
 function flyThrough(points) {
   if (!points || points.length < 2) return setStatus('Draw a route first, then start the walk-through.', true);
@@ -831,43 +799,6 @@ function flyThrough(points) {
     };
     requestAnimationFrame(step);
   }, 750);
-}
-
-// ---------- Live departures ----------
-const BOARD_REFRESH_MS = 45000;
-
-function stopBoardRefresh() {
-  if (boardTimer) clearInterval(boardTimer);
-  boardTimer = null;
-}
-
-function startBoardRefresh() {
-  stopBoardRefresh();
-  const boards = current?.transit?.boards || [];
-  if (!boards.length) return;
-  const snapshot = current;
-  const ids = boards.map((b) => b.stop.id);
-  const stamp = document.getElementById('boards-updated');
-  if (stamp) stamp.textContent = 'refreshes every 45 s';
-  boardTimer = setInterval(() => refreshBoards(snapshot, ids), BOARD_REFRESH_MS);
-}
-
-async function refreshBoards(snapshot, ids) {
-  if (snapshot !== current) return stopBoardRefresh(); // a newer search replaced these results
-  if (document.hidden) return; // skip while the tab is in the background
-  try {
-    const { boards, updatedAt } = await post('/api/departures', { stopIds: ids });
-    if (snapshot !== current) return;
-    for (const b of boards) {
-      if (!b.departures) continue; // keep the last times if this stop failed
-      const list = resultsEl.querySelector(`.stop[data-stop="${CSS.escape(b.stopId)}"] .dep-list`);
-      if (list) list.innerHTML = depsHtml(b.departures);
-    }
-    const stamp = document.getElementById('boards-updated');
-    if (stamp) stamp.textContent = `updated ${new Date(updatedAt).toLocaleTimeString()}`;
-  } catch {
-    /* keep the last times on screen; the next refresh tries again */
-  }
 }
 
 // ---------- Live location (the person using the app) ----------
@@ -910,13 +841,17 @@ async function onLiveFix(pos) {
   userLoc = loc;
   helperEl.value = `${loc.lat.toFixed(6)},${loc.lng.toFixed(6)}`;
   map.clearMarkers('me');
-  map.addMarker({
-    id: 'me',
-    kind: 'origin',
-    location: loc,
-    label: simulated ? 'Demo' : undefined,
-    title: simulated ? 'Simulated location (demo)' : 'Your location (live)',
-  });
+  if (simulated && typeof map.setWalker === 'function') {
+    map.setWalker(loc, sim?.heading ?? 0);
+  } else {
+    map.addMarker({
+      id: 'me',
+      kind: 'origin',
+      location: loc,
+      label: simulated ? 'Demo' : undefined,
+      title: simulated ? 'Simulated location (demo)' : 'Your location (live)',
+    });
+  }
 
   // Re-plan the helper's walk to the last known point, but not on every tiny GPS jitter.
   if (!current) return;
@@ -1061,8 +996,13 @@ function restoreHelperVisuals() {
 }
 
 function emitSimFix(s, dist) {
+  const prev = pointAtDistance(s.points, s.cum, s.lastDist);
   const pos = pointAtDistance(s.points, s.cum, dist);
   if (!pos) return;
+  if (prev && pos && metresBetween(prev, pos) > 0.5) {
+    const h = bearingDeg(prev, pos);
+    if (Number.isFinite(h)) s.heading = h;
+  }
   s.lastDist = dist;
   s.lastFixAt = performance.now();
   drawSimProgress(s, dist, pos);
@@ -1169,6 +1109,7 @@ async function startSimulation() {
     lastTs: performance.now(),
     lastFixAt: -Infinity,
     lastDist: 0,
+    heading: bearingDeg(points[0], points[1]) || 0,
     running: true,
     finished: false,
     rafId: null,
@@ -1180,6 +1121,7 @@ async function startSimulation() {
   map.clearShapes('sim-');
   map.drawLine('sim-route', points, { colour: SIM_ROUTE_COLOUR, width: 5, dotted: true, opacity: 0.9, casing: '#ffffff', above: true });
   map.fitBounds(points, { padding: 80 });
+  renderFaceViews(computeFaceViews(points));
   updateSimButtons();
   emitSimFix(sim, 0);
   updateSimStatus(sim, 0);
@@ -1212,6 +1154,7 @@ function stopSimulation({ quiet = false } = {}) {
   simToken++;
   liveReq++;
   map.clearShapes('sim-');
+  if (typeof map.clearWalker === 'function') map.clearWalker();
   if (s) {
     if (s.rafId) cancelAnimationFrame(s.rafId);
     map.clearMarkers('me');
@@ -1248,7 +1191,6 @@ const ZONE_COLOURS = [
 
 function renderMapLegend(data) {
   const cats = data.stats.filter((s) => s.count > 0);
-  const hasTransit = (data.transit?.journeys || []).some((j) => j.itinerary);
   const hasHelper = Boolean(data.helperRoute?.walk);
   const line = (colour, style) => `<span class="lg-line" style="border-top-color:${colour};border-top-style:${style}"></span>`;
 
@@ -1262,7 +1204,6 @@ function renderMapLegend(data) {
       <div class="lg-head">Routes</div>
       <div class="lg-row">${line('#9e9e9e', 'dotted')}Walking, animated route</div>
       <div class="lg-row">Walking route to a place, in that place's colour</div>
-      ${hasTransit ? `<div class="lg-row">${line('#6a1b9a', 'dashed')}Public transport leg</div>` : ''}
       ${hasHelper ? `<div class="lg-row">${line('#1e88e5', 'dashed')}Helper's walk to last known point</div>` : ''}
       <div class="lg-head">Markers</div>
       <div class="lg-row">Pin: you / last known point. Click any place pin for its route.</div>
@@ -1312,7 +1253,6 @@ clearBtn.addEventListener('click', () => {
   current = null;
   if (sim) stopSimulation({ quiet: true });
   stopFollowing();
-  stopBoardRefresh();
   inputEl.value = '';
   helperEl.value = '';
   openNowEl.checked = false;
@@ -1338,7 +1278,6 @@ form.addEventListener('submit', async (ev) => {
 
   const id = ++runId;
   stopSimulation({ quiet: true });
-  stopBoardRefresh();
   followCalc = null;
   resultsEl.innerHTML = '';
   setBusy(true, 'Finding...');
@@ -1365,7 +1304,6 @@ form.addEventListener('submit', async (ev) => {
     drawMap(current);
     renderMapLegend(current);
     renderResults(current, area);
-    startBoardRefresh();
 
     const n = current.places.length;
     const summary = n

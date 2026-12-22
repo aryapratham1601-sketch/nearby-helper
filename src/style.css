@@ -999,3 +999,27 @@ body.resizing {
 .sim-status.error {
   color: #b00020;
 }
+
+.face-views {
+  margin: 10px 0;
+  padding: 10px 12px;
+  border: 1px solid #e0e0e0;
+  border-radius: 8px;
+  background: #fafafa;
+}
+
+.face-views h4 {
+  margin: 0 0 4px;
+}
+
+.face-views .muted {
+  font-size: 12px;
+}
+
+.face-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 5px 0;
+  font-size: 13px;
+}
