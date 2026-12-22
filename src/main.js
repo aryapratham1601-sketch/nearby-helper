@@ -1,5 +1,4 @@
-import { MapplsMap } from '@mapplsworld/maps-gl';
-import '@mapplsworld/maps-gl/style.css';
+import { createMap } from './map.js';
 import './style.css';
 import { localPost } from './localApi.js';
 
@@ -29,13 +28,13 @@ const setBusy = (busy, label = 'Find') => {
   form.classList.toggle('busy', busy);
 };
 
-const map = new MapplsMap('map', {
+const { engine, map } = await createMap('map', {
   apiKey,
   apiBase,
   center: { lat: 28.6139, lng: 77.209 }, // New Delhi until a point is found
   zoom: 13,
 });
-await map.ready();
+window.__MAP_ENGINE__ = engine;
 
 let runId = 0;
 let current = null; // last analysis result

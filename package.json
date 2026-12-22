@@ -10,6 +10,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@mapplsworld/immersive": "^0.2.0",
     "@mapplsworld/maps-gl": "^1.7.1",
     "@mapplsworld/sdk": "^2.1.0",
     "dotenv": "^18.0.10",
